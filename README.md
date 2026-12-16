@@ -3,20 +3,22 @@
 English | [简体中文](README.zh-CN.md)
 
 Image Annotator adds a focused annotation workspace to Obsidian. Open an image
-from its context menu, add visual notes, and save a flattened PNG beside the
-source file.
+from its context menu, add visual notes, and save a flattened PNG to your Obsidian attachment folder.
 
 ## Features
 
 - Draw rectangles, arrows, freehand marks, multiline text, numbered markers,
   solid redactions, and translucent highlights.
-- Select, move, resize, recolor, and delete individual annotations. Double-click
-  text or a numbered marker with the select tool to edit its content.
+- Drag an existing annotation with any drawing tool. Click it to resize, recolor,
+  or delete it, or double-click text or a numbered marker to edit its content.
+  Hold Alt to start drawing over an annotation.
+- Invert the base image from the toolbar while keeping annotation colors. Undo
+  the effect or save it with the editable PNG.
 - Remember the last color, line width, and text size; pick from six color swatches.
 - Zoom, fit to window, view at actual size, and pan with Space-drag or the middle
   mouse button, or use the hand button on touchscreens. Ctrl/Cmd+wheel zooms around the pointer.
 - Undo and redo annotation changes.
-- Save a PNG and editable annotation data beside the source image, then reopen
+- Save a PNG and editable annotation data together in your Obsidian attachment folder, then reopen
   the PNG to continue editing individual annotations.
 - Copy a flattened PNG to the clipboard where image clipboard access is available.
 - Replace one chosen image embed or all matching embeds in the current note.
