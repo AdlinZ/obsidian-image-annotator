@@ -8,6 +8,8 @@ export interface AnnotationDocument {
   baseImage: string;
   outputHash: string;
   items: Item[];
+  // Older sidecars omit this flag and display the original base image.
+  inverted?: boolean;
 }
 
 export async function hash(bytes: ArrayBuffer): Promise<string> {
@@ -27,6 +29,7 @@ export function parseDocument(text: string): AnnotationDocument {
   const d = data as Partial<AnnotationDocument> | null;
   if (!d || d.version !== 1 || typeof d.sourcePath !== "string" || typeof d.baseImage !== "string" ||
     !/^data:image\/(png|jpeg|webp|gif|bmp);base64,[A-Za-z0-9+/]+=*$/.test(d.baseImage) ||
+    (d.inverted !== undefined && typeof d.inverted !== "boolean") ||
     typeof d.outputHash !== "string" || !/^[a-f0-9]{64}$/.test(d.outputHash) || !validItems(d.items)) throw new Error("Invalid annotation document");
   return d as AnnotationDocument;
 }

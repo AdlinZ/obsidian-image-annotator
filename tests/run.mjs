@@ -41,8 +41,8 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => window.source);
   await open("sample.png", true);
-  await test("All eight tools render and canvas contains source pixels", async () => {
-    assert.equal(await page.locator("button[data-tool]").count(), 8);
+  await test("Seven drawing tools and the invert control render and canvas contains source pixels", async () => {
+    assert.equal(await page.locator("button[data-tool]").count(), 7);
     assert.equal(await page.evaluate(() => window.editor.ctx.getImageData(1, 1, 1, 1).data[3]), 255);
     assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 19);
   });
@@ -68,12 +68,84 @@ try {
     assert.deepEqual((await items()).filter(item => item.type === "number").map(item => item.number), [1, 2]);
     assert.match((await items()).at(-1).text, /\n/);
   });
-  await test("Selection moves a rectangle without adding annotations", async () => {
-    await page.locator('[data-tool="select"]').click();
+  await test("Drawing tools automatically move a hovered annotation or draw through with Alt", async () => {
+    const before = await items();
+    await page.locator('[data-tool="arrow"]').click();
+    const canvas = page.locator("canvas");
+    const box = await canvas.boundingBox();
+    const position = (x, y) => [box.x + x * box.width / 1200, box.y + y * box.height / 720];
+    await page.mouse.move(...position(80, 104));
+    assert.equal(await canvas.evaluate(el => getComputedStyle(el).cursor), "move");
+    await page.mouse.move(...position(80, 107));
+    assert.equal(await canvas.evaluate(el => getComputedStyle(el).cursor), "crosshair");
+    await page.mouse.move(...position(80, 100));
+    await page.mouse.down();
+    await page.mouse.move(...position(100, 115), { steps: 5 });
+    await page.mouse.up();
+    const moved = await items();
+    assert.equal(moved.length, before.length);
+    assert.ok(Math.abs(moved[0].points[0].x - before[0].points[0].x - 20) < 2);
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    assert.deepEqual(await items(), before);
+
+    await page.mouse.move(...position(80, 125));
+    assert.equal(await canvas.evaluate(el => getComputedStyle(el).cursor), "crosshair");
+    await draw("arrow", [80, 125], [120, 145]);
+    assert.deepEqual((await items()).slice(0, -1), before);
+    assert.equal((await items()).at(-1).type, "arrow");
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    await page.keyboard.down("Alt");
+    try {
+      await draw("arrow", [80, 100], [120, 145]);
+    } finally {
+      await page.keyboard.up("Alt");
+    }
+    const drawn = await items();
+    assert.deepEqual(drawn.slice(0, -1), before);
+    assert.equal(drawn.at(-1).type, "arrow");
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+  });
+  await test("Selection drags every annotation type and undo restores its position", async () => {
     const box = await page.locator("canvas").boundingBox();
     const pos = (x, y) => [box.x + x * box.width / 1200, box.y + y * box.height / 720];
-    await page.mouse.move(...pos(80, 100)); await page.mouse.down(); await page.mouse.move(...pos(100, 115), { steps: 5 }); await page.mouse.up();
-    const list = await items(); assert.equal(list.length, 8); assert.ok(Math.abs(list[0].points[0].x - 60) < 2); assert.ok(Math.abs(list[0].points[0].y - 115) < 2);
+    const grabPoints = [
+      [80, 100], [650, 211], [260, 620], [200, 175],
+      [850, 115], [390, 130], [1080, 160], [590, 310],
+    ];
+    // Keep the rectangle selected and moved for the subsequent style and resize checks.
+    for (const index of [1, 2, 3, 4, 5, 6, 7, 0]) {
+      const [x, y] = grabPoints[index];
+      const before = await items();
+      await page.mouse.move(...pos(x, y));
+      await page.mouse.down();
+      await page.mouse.move(...pos(x + 20, y + 15), { steps: 5 });
+      await page.mouse.up();
+      const after = await items();
+      assert.equal(after.length, before.length);
+      for (const [i, item] of after.entries()) {
+        if (i !== index) {
+          assert.deepEqual(item, before[i]);
+          continue;
+        }
+        assert.equal(item.points.length, before[i].points.length);
+        for (const [j, point] of item.points.entries()) {
+          const original = before[i].points[j];
+          assert.ok(Math.abs(point.x - original.x - 20) < 2, `${item.type} horizontal movement`);
+          assert.ok(Math.abs(point.y - original.y - 15) < 2, `${item.type} vertical movement`);
+        }
+      }
+      if (index !== 0) {
+        await page.getByRole("button", { name: "撤销", exact: true }).click();
+        assert.deepEqual(await items(), before);
+      }
+    }
+  });
+  await test("The visible arrowhead is selectable beyond the shaft", async () => {
+    const hits = await page.evaluate(() => {
+      const arrow = { type: "arrow", width: 24, points: [{ x: 100, y: 100 }, { x: 300, y: 100 }] };
+      return [130, 155].map(y => api.model.hitTest(arrow, { x: 225, y }, editor.ctx, 7));
+    });
+    assert.deepEqual(hits, [true, false]);
   });
   await test("Selected styles, undo and redo preserve object state", async () => {
     await page.locator('[data-color="#2563eb"]').click();
@@ -94,14 +166,32 @@ try {
     await page.getByRole("button", { name: "撤销", exact: true }).click(); assert.equal((await items()).length, 8);
   });
   await test("Number and existing text content can be changed", async () => {
-    await page.evaluate(() => { editor.selected = 5; editor.refresh(); });
-    await page.getByRole("button", { name: "编辑内容", exact: true }).click();
+    const box = await page.locator("canvas").boundingBox();
+    await page.mouse.dblclick(box.x + 390 * box.width / 1200, box.y + 130 * box.height / 720);
     await page.locator("input.vf-ia-text-input").fill("7"); await page.getByRole("button", { name: "确定", exact: true }).click();
     assert.equal((await items())[5].number, 7);
     await page.evaluate(() => { editor.selected = 7; editor.refresh(); });
     await page.getByRole("button", { name: "编辑内容", exact: true }).click();
     await page.locator("textarea").fill("确认导出结果\n逐项检查"); await page.getByRole("button", { name: "确定", exact: true }).click();
     assert.equal((await items())[7].text, "确认导出结果\n逐项检查");
+  });
+  await test("Invert changes only background pixels and supports undo and redo", async () => {
+    const readPixels = () => page.evaluate(() => [[1100, 100], [200, 190]].map(([x, y]) =>
+      Array.from(editor.ctx.getImageData(x, y, 1, 1).data)));
+    const original = await readPixels();
+    const invert = page.getByRole("button", { name: "反色", exact: true });
+    const before = await items();
+    await invert.click();
+    assert.equal(await invert.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await readPixels(), [[0, 0, 0, 255], original[1]]);
+    assert.deepEqual(await items(), before);
+    await invert.click();
+    assert.deepEqual(await readPixels(), original);
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    assert.deepEqual(await readPixels(), [[0, 0, 0, 255], original[1]]);
+    await page.getByRole("button", { name: "重做", exact: true }).click();
+    assert.deepEqual(await readPixels(), original);
+    await invert.click();
   });
   await test("Export and clipboard contain flattened pixels without selection UI", async () => {
     await page.getByRole("button", { name: "复制图片", exact: true }).click();
@@ -114,9 +204,10 @@ try {
       canvas.getContext("2d").clearRect(0, 0, bitmap.width, bitmap.height);
       canvas.getContext("2d").drawImage(await createImageBitmap(await editor.png()), 0, 0);
       const exported = canvas.getContext("2d").getImageData(0, 0, bitmap.width, bitmap.height).data.buffer;
-      return { width: bitmap.width, height: bitmap.height, pixel: Array.from(canvas.getContext("2d").getImageData(200, 190, 1, 1).data), hash: await api.storage.hash(copied), exportHash: await api.storage.hash(exported) };
+      return { width: bitmap.width, height: bitmap.height, pixel: Array.from(canvas.getContext("2d").getImageData(200, 190, 1, 1).data), background: Array.from(canvas.getContext("2d").getImageData(1100, 100, 1, 1).data), hash: await api.storage.hash(copied), exportHash: await api.storage.hash(exported) };
     });
     assert.equal(result.width, 1200); assert.equal(result.height, 720); assert.deepEqual(result.pixel, [17,17,17,255]); assert.equal(result.hash, result.exportHash);
+    assert.deepEqual(result.background, [0, 0, 0, 255]);
   });
   await page.screenshot({ path: `${qa}/desktop.png` });
   const savedItems = await items();
@@ -128,12 +219,44 @@ try {
     assert.equal(result.note, "First\n![[sample.png|640]]\nSecond\n![[sample-annotated.png]]\n");
     assert.equal(result.outputs.filter(path => path.endsWith("-annotated.png")).length, 1);
     assert.deepEqual(result.document.items, savedItems);
+    assert.equal(result.document.inverted, true);
     assert.match(result.document.baseImage, /^data:image\/png/);
   });
   await test("Reopening restores all editable objects and saved preferences", async () => {
     await open("sample-annotated.png"); assert.deepEqual(await items(), savedItems);
+    assert.equal(await page.getByRole("button", { name: "反色", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await page.evaluate(() => Array.from(editor.ctx.getImageData(1100, 100, 1, 1).data)), [0, 0, 0, 255]);
     assert.equal(await page.evaluate(() => editor.dirty()), false);
     assert.equal(await page.evaluate(() => editor.prefs.color), "#2563eb");
+  });
+  await test("New outputs follow the note-relative attachment folder and avoid sidecar collisions", async () => {
+    await page.evaluate(async () => {
+      editor.close();
+      app.attachmentFolder = "./media";
+      const bytes = await app.vault.readBinary(source);
+      const original = await app.vault.createBinary("images/plot.png", bytes);
+      window.note = await app.vault.create("reports/report.md", `![[${original.path}]]`);
+      await app.vault.create("reports/media/plot-annotated.png.annotator.json", "reserved");
+      window.openEditor(original.path, true);
+    });
+    await waitReady();
+    await page.getByRole("button", { name: "保存 PNG", exact: true }).click();
+    await page.getByRole("button", { name: "仅替换此处", exact: true }).click();
+    await page.waitForFunction(() => editor.closed);
+    const target = "reports/media/plot-annotated-2.png";
+    const result = await page.evaluate(async path => ({
+      image: app.vault.getAbstractFileByPath(path)?.path,
+      sidecar: app.vault.getAbstractFileByPath(path + ".annotator.json")?.path,
+      note: await app.vault.read(note),
+    }), target);
+    assert.deepEqual(result, { image: target, sidecar: target + ".annotator.json", note: `![[${target}]]` });
+    await page.evaluate(() => { app.attachmentFolder = "other"; });
+    await open(target);
+    await page.getByRole("button", { name: "保存 PNG", exact: true }).click();
+    await page.waitForFunction(() => editor.closed);
+    assert.equal(await page.evaluate(() => editor.file.path), target);
+    await page.evaluate(() => { app.attachmentFolder = ""; });
+    await open("sample-annotated.png");
   });
   await test("Unsaved close confirmation preserves work when cancelled", async () => {
     await page.evaluate(() => { editor.selected = 5; editor.refresh(); });

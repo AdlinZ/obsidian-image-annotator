@@ -1,6 +1,5 @@
 export interface Point { x: number; y: number }
 export type DrawTool = "rect" | "arrow" | "pen" | "text" | "number" | "redact" | "highlight";
-export type Tool = "select" | DrawTool;
 export interface Item {
   type: DrawTool;
   color: string;
@@ -60,17 +59,43 @@ function distance(p: Point, a: Point, b: Point): number {
   return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 
+// Use the same arrowhead geometry for painting and pointer hit testing.
+function arrowHead(start: Point, end: Point, width: number): [Point, Point] {
+  const angle = Math.atan2(end.y - start.y, end.x - start.x);
+  const length = Math.max(12, width * 4);
+  const corner = (direction: number): Point => ({
+    x: end.x - length * Math.cos(direction),
+    y: end.y - length * Math.sin(direction),
+  });
+  return [corner(angle - Math.PI / 6), corner(angle + Math.PI / 6)];
+}
+
 export function hitTest(item: Item, p: Point, ctx: CanvasRenderingContext2D, tolerance: number): boolean {
+  const strokeTolerance = tolerance + item.width / 2;
   if (item.type === "arrow" || item.type === "pen") {
-    for (let i = 1; i < item.points.length; i++) if (distance(p, item.points[i - 1], item.points[i]) <= tolerance + item.width / 2) return true;
-    return false;
+    for (let i = 1; i < item.points.length; i++) {
+      if (distance(p, item.points[i - 1], item.points[i]) <= strokeTolerance) return true;
+    }
+    if (item.type === "pen") return false;
+    const end = item.points[item.points.length - 1];
+    const [left, right] = arrowHead(item.points[0], end, item.width);
+    // Include both halves of the filled arrowhead, even where they extend beyond the shaft.
+    const edges = [[end, left], [left, right], [right, end]] as const;
+    const sides = edges.map(([a, b]) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    return sides.every(side => side >= 0) || sides.every(side => side <= 0) ||
+      edges.some(([a, b]) => distance(p, a, b) <= tolerance);
   }
   const b = bounds(item, ctx);
-  if (item.type === "rect") {
-    return p.x >= b.x - tolerance && p.x <= b.x + b.w + tolerance && p.y >= b.y - tolerance && p.y <= b.y + b.h + tolerance &&
-      Math.min(Math.abs(p.x - b.x), Math.abs(p.x - b.x - b.w), Math.abs(p.y - b.y), Math.abs(p.y - b.y - b.h)) <= tolerance + item.width / 2;
+  const padding = item.type === "rect" ? strokeTolerance : tolerance;
+  const withinBounds = p.x >= b.x - padding && p.x <= b.x + b.w + padding &&
+    p.y >= b.y - padding && p.y <= b.y + b.h + padding;
+  if (!withinBounds) return false;
+  if (item.type === "rect" || item.type === "redact" || item.type === "highlight") {
+    // Leave the interior available to the drawing tool and to annotations underneath.
+    return Math.min(Math.abs(p.x - b.x), Math.abs(p.x - b.x - b.w),
+      Math.abs(p.y - b.y), Math.abs(p.y - b.y - b.h)) <= padding;
   }
-  return p.x >= b.x - tolerance && p.x <= b.x + b.w + tolerance && p.y >= b.y - tolerance && p.y <= b.y + b.h + tolerance;
+  return true;
 }
 
 export function moveItem(item: Item, dx: number, dy: number): Item {
@@ -112,11 +137,11 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
     item.points.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
     ctx.stroke();
     if (item.type === "arrow") {
-      const angle = Math.atan2(end.y - p.y, end.x - p.x), head = Math.max(12, item.width * 4);
+      const [left, right] = arrowHead(p, end, item.width);
       ctx.beginPath();
       ctx.moveTo(end.x, end.y);
-      ctx.lineTo(end.x - head * Math.cos(angle - Math.PI / 6), end.y - head * Math.sin(angle - Math.PI / 6));
-      ctx.lineTo(end.x - head * Math.cos(angle + Math.PI / 6), end.y - head * Math.sin(angle + Math.PI / 6));
+      ctx.lineTo(left.x, left.y);
+      ctx.lineTo(right.x, right.y);
       ctx.closePath();
       ctx.fill();
     }

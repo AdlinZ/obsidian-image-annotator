@@ -2,10 +2,22 @@
 .vf-image-annotator-modal .modal-title { font-size: var(--font-ui-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 30px; }
 .vf-image-annotator-modal .modal-content { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .vf-ia-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; }
-.vf-ia-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px 2px; flex: 0 0 auto; border-bottom: 1px solid var(--background-modifier-border); }
-.vf-ia-tool-group, .vf-ia-settings-group, .vf-ia-actions, .vf-ia-zoom-controls, .vf-ia-output { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.vf-ia-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 2px; flex: 0 0 auto; border-bottom: 1px solid var(--background-modifier-border); }
+.vf-ia-tool-group, .vf-ia-settings-group, .vf-ia-actions, .vf-ia-history, .vf-ia-zoom-controls, .vf-ia-output { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .vf-ia-output { margin-left: auto; }
-.vf-ia-toolbar .vf-ia-icon-button { width: 32px; height: 32px; flex: 0 0 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
+.vf-ia-history, .vf-ia-zoom-controls {
+  border-inline-start: 1px solid var(--background-modifier-border);
+  padding-inline-start: 8px;
+}
+.vf-ia-toolbar .vf-ia-icon-button { width: 30px; height: 32px; flex: 0 0 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
+.vf-ia-toolbar .vf-ia-invert {
+  width: auto;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding-inline: 6px;
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+}
 .vf-ia-icon-button svg { width: 18px; height: 18px; }
 .vf-ia-toolbar button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
 .vf-ia-toolbar button:disabled { opacity: 0.4; }
@@ -20,9 +32,11 @@
 .vf-ia-surface { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 16px; box-sizing: border-box; }
 .vf-ia-canvas-wrap { width: var(--canvas-width, 1px); height: var(--canvas-height, 1px); flex: none; margin: auto; line-height: 0; box-shadow: 0 1px 5px rgb(0 0 0 / 20%); }
 .vf-ia-canvas-wrap canvas { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
-.vf-ia-crosshair { cursor: crosshair; }
-.vf-ia-stage.is-panning, .vf-ia-stage.is-panning canvas { cursor: grab; }
-.vf-ia-stage.is-panning:active, .vf-ia-stage.is-panning:active canvas { cursor: grabbing; }
+.vf-ia-canvas-wrap canvas { cursor: crosshair; }
+.vf-ia-canvas-wrap canvas.vf-ia-move { cursor: move; }
+.vf-ia-canvas-wrap canvas.vf-ia-resize { cursor: nwse-resize; }
+.vf-ia-stage.is-panning, .vf-ia-stage.is-panning .vf-ia-canvas-wrap canvas { cursor: grab; }
+.vf-ia-stage.is-panning:active, .vf-ia-stage.is-panning:active .vf-ia-canvas-wrap canvas { cursor: grabbing; }
 .vf-ia-footer { flex: 0 0 auto; padding: 0 3px 4px; }
 .vf-ia-status { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
 .vf-ia-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }

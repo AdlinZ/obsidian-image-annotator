@@ -93,7 +93,22 @@ export function createApp() {
     async rename(file, destination) { if (entries.has(destination)) throw new Error("Path exists"); const old = file.path, entry = entries.get(old); entries.delete(old); file.path = destination; entries.set(destination, entry); emit("rename", file, old); },
     on
   };
-  app.fileManager = { trashFile: file => app.vault.trash(file) };
+  app.fileManager = {
+    trashFile: file => app.vault.trash(file),
+    async getAvailablePathForAttachment(filename, sourcePath) {
+      const folder = app.attachmentFolder ?? "";
+      const sourceDirectory = sourcePath.split("/").slice(0, -1).join("/");
+      const directory = folder.startsWith("./")
+        ? [sourceDirectory, folder.slice(2)].filter(Boolean).join("/")
+        : folder;
+      const prefix = directory ? directory + "/" : "";
+      let path = prefix + filename;
+      for (let index = 1; entries.has(path); index++) {
+        path = prefix + filename.replace(/\.png$/, ` ${index}.png`);
+      }
+      return path;
+    },
+  };
   app.workspace = { getActiveFile: () => app.activeFile ?? null, on };
   app.metadataCache = {
     fileToLinktext: file => file.path,
