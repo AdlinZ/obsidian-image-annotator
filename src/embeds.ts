@@ -74,3 +74,12 @@ export async function chooseEmbeds(app: App, context: EmbedContext | null, sourc
   if (!refs.length) return [];
   return new Promise(resolve => new EmbedModal(app, refs, context.preferredIndex, resolve).open());
 }
+
+// Obsidian keeps showing the cached bitmap when an image is overwritten in place, so point every visible copy at a fresh URL.
+export function refreshImages(app: App, file: TFile): void {
+  const key = (url: string): string => { const bare = url.split(/[?#]/)[0]; try { return decodeURI(bare); } catch { return bare; } };
+  const base = app.vault.getResourcePath(file).split(/[?#]/)[0], target = key(base), fresh = `${base}?${Date.now()}`;
+  const documents = new Set<Document>([document]);
+  app.workspace.iterateAllLeaves(leaf => { documents.add(leaf.view.containerEl.ownerDocument); });
+  for (const doc of documents) doc.querySelectorAll("img").forEach(image => { if (key(image.src) === target) image.src = fresh; });
+}

@@ -41,10 +41,10 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => window.source);
   await open("sample.png", true);
-  await test("All eight tools render and canvas contains source pixels", async () => {
-    assert.equal(await page.locator("button[data-tool]").count(), 8);
+  await test("All nine tools render and canvas contains source pixels", async () => {
+    assert.equal(await page.locator("button[data-tool]").count(), 9);
     assert.equal(await page.evaluate(() => window.editor.ctx.getImageData(1, 1, 1, 1).data[3]), 255);
-    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 20);
+    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 21);
     assert.equal(await page.evaluate(() => editor.tool), "rect");
   });
   await test("Rectangle, arrow, pen, redaction and highlight gestures", async () => {
@@ -55,7 +55,12 @@ try {
     await draw("redact", [145, 175], [340, 215]);
     await page.locator('[data-color="#facc15"]').click();
     await draw("highlight", [725, 115], [1045, 195]);
-    assert.deepEqual((await items()).map(item => item.type), ["rect", "arrow", "pen", "redact", "highlight"]);
+    await draw("line", [820, 600], [1040, 660]);
+    const all = await items();
+    assert.deepEqual(all.map(item => item.type), ["rect", "arrow", "pen", "redact", "highlight", "line"]);
+    assert.equal(all.at(-1).points.length, 2);
+    // Later checks index the objects above, so the line is taken back out.
+    await page.getByRole("button", { name: "撤销", exact: true }).click(); assert.equal((await items()).length, 5);
     const pixels = await page.evaluate(() => [Array.from(editor.ctx.getImageData(200, 190, 1, 1).data), Array.from(editor.ctx.getImageData(740, 125, 1, 1).data)]);
     assert.deepEqual(pixels[0], [17, 17, 17, 255]);
     assert.equal(pixels[1][3], 255); assert.notDeepEqual(pixels[1].slice(0, 3), [250, 204, 21]);
@@ -211,6 +216,18 @@ try {
       try { await api.storage.readDocument(app, file, new Uint8Array([7]).buffer); } catch { mismatch = true; }
       return { invalid, mismatch };
     }); assert.deepEqual(result, { invalid: true, mismatch: true });
+  });
+  await test("Saving over an annotated image refreshes the copies already on screen", async () => {
+    await page.evaluate(() => {
+      for (const [id, src] of [["same", "app://local/C:/vault/renamed.png?1"], ["other", "app://local/C:/vault/sample.png?1"]]) document.body.createEl("img", { attr: { id, src } });
+    });
+    await open("renamed.png");
+    await draw("line", [820, 600], [1040, 660]);
+    await page.evaluate(() => { void editor.save(); });
+    await page.waitForFunction(() => editor.closed);
+    const shown = await page.evaluate(() => ["same", "other"].map(id => { const image = document.getElementById(id), src = image.src; image.remove(); return src; }));
+    assert.match(shown[0], /^app:\/\/local\/C:\/vault\/renamed\.png\?\d{10,}$/);
+    assert.equal(shown[1], "app://local/C:/vault/sample.png?1");
   });
   await test("Markdown parser preserves alt text, title, spaces and wiki dimensions", async () => {
     const result = await page.evaluate(() => [api.embeds.replaceReference('![a [nested] label](<old file.png> "A title")', 'new file(2).png'), api.embeds.replaceReference('![[old.png|640x400]]', 'new.png')]);

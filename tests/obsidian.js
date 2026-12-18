@@ -100,12 +100,13 @@ export function createApp() {
       entries.get(file.path).bytes = bytes.slice(0); this.writes++;
     },
     async process(file, callback) { await this.modify(file, callback(await this.read(file))); },
+    getResourcePath: file => `app://local/C:/vault/${encodeURI(file.path)}?1`,
     async trash(file) { entries.delete(file.path); },
     async rename(file, destination) { if (entries.has(destination)) throw new Error("Path exists"); const old = file.path, entry = entries.get(old); entries.delete(old); file.path = destination; entries.set(destination, entry); emit("rename", file, old); },
     on
   };
   app.fileManager = { trashFile: file => app.vault.trash(file) };
-  app.workspace = { getActiveFile: () => app.activeFile ?? null, on };
+  app.workspace = { getActiveFile: () => app.activeFile ?? null, on, iterateAllLeaves() {} };
   app.metadataCache = {
     fileToLinktext: file => file.path,
     getFirstLinkpathDest(link) {

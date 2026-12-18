@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a **Line** tool next to the pen for drawing straight lines.
+- Refresh images already shown in notes after saving over an annotated image.
+  Previously only the first save appeared until the note was reopened.
 - Remember the last drawing tool and open the next image with it selected.
 - Add **Copy file** beside the save button (Windows and macOS desktop): copies
   the image as a file for pasting into a file manager or another app. Unsaved

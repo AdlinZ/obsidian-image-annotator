@@ -1,7 +1,7 @@
 import { App, Component, Modal, Notice, TFile, normalizePath } from "obsidian";
 import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, moveItem, Point, Preferences, Tool } from "./model";
 import { hash, imageData, readDocument, SIDECAR, writeDocument } from "./storage";
-import { chooseEmbeds, EmbedContext, replaceEmbeds } from "./embeds";
+import { chooseEmbeds, EmbedContext, refreshImages, replaceEmbeds } from "./embeds";
 import { canCopyFiles, copyFileToClipboard, stageClipboardFile } from "./clipboard";
 import { confirmDiscard, iconButton, promptValue, tr } from "./ui";
 
@@ -159,7 +159,7 @@ export class ImageAnnotatorModal extends Modal {
   private buildToolbar(): void {
     const tools: Array<[Tool, string, string]> = [
       ["select", "mouse-pointer-2", tr("选择", "Select")], ["rect", "square", tr("矩形", "Rectangle")],
-      ["arrow", "arrow-up-right", tr("箭头", "Arrow")], ["pen", "pencil", tr("画笔", "Pen")],
+      ["arrow", "arrow-up-right", tr("箭头", "Arrow")], ["pen", "pencil", tr("画笔", "Pen")], ["line", "slash", tr("直线", "Line")],
       ["text", "type", tr("文字", "Text")], ["number", "list-ordered", tr("编号", "Number")],
       ["redact", "square-dashed-bottom-code", tr("实心遮挡", "Solid redaction")], ["highlight", "highlighter", tr("高亮", "Highlight")]
     ];
@@ -323,7 +323,7 @@ export class ImageAnnotatorModal extends Modal {
     if (cancel) this.items = drag.before;
     else if (this.draft) {
       const first = this.draft.points[0], last = this.draft.points[this.draft.points.length - 1];
-      const valid = this.draft.type === "pen" ? this.draft.points.length > 1 : this.draft.type === "arrow" ? Math.hypot(last.x - first.x, last.y - first.y) > 2 : Math.abs(last.x - first.x) > 2 && Math.abs(last.y - first.y) > 2;
+      const valid = this.draft.type === "pen" ? this.draft.points.length > 1 : this.draft.type === "arrow" || this.draft.type === "line" ? Math.hypot(last.x - first.x, last.y - first.y) > 2 : Math.abs(last.x - first.x) > 2 && Math.abs(last.y - first.y) > 2;
       if (valid) this.items.push(this.draft);
     }
     this.draft = null;
@@ -489,6 +489,7 @@ export class ImageAnnotatorModal extends Modal {
         try { await replaceEmbeds(this.app, this.embedContext.note, target, refs); }
         catch (error) { console.error("Image Annotator: reference replacement failed", error); new Notice(tr("图片已保存，但引用未替换：笔记已变化或引用格式不支持。", "Image saved, but embeds were not replaced: the note changed or its syntax is unsupported.")); }
       }
+      try { refreshImages(this.app, target); } catch (error) { console.error("Image Annotator: could not refresh displayed images", error); }
       new Notice(`${tr("已保存", "Saved")}: ${target.path}`);
       this.closed = true; super.close();
     } catch (error) {

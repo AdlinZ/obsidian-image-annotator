@@ -1,7 +1,7 @@
 export interface Point { x: number; y: number }
-export type DrawTool = "rect" | "arrow" | "pen" | "text" | "number" | "redact" | "highlight";
+export type DrawTool = "rect" | "arrow" | "pen" | "line" | "text" | "number" | "redact" | "highlight";
 export type Tool = "select" | DrawTool;
-export const DRAW_TOOLS: readonly DrawTool[] = ["rect", "arrow", "pen", "text", "number", "redact", "highlight"];
+export const DRAW_TOOLS: readonly DrawTool[] = ["rect", "arrow", "pen", "line", "text", "number", "redact", "highlight"];
 export const drawTool = (value: unknown): DrawTool => DRAW_TOOLS.find(tool => tool === value) ?? "rect";
 export interface Item {
   type: DrawTool;
@@ -32,7 +32,7 @@ export function validItems(value: unknown): value is Item[] {
     if (typeof item.color !== "string" || !/^#[\da-f]{6}$/i.test(item.color)) return false;
     if (!Number.isFinite(item.width) || item.width! < 1 || item.width! > 30 || !Number.isFinite(item.size) || item.size! < 10 || item.size! > 160) return false;
     if (!Array.isArray(item.points) || !item.points.length || item.points.length > 100000 || !item.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
-    if (["rect", "arrow", "redact", "highlight"].includes(item.type!) && item.points.length !== 2) return false;
+    if (["rect", "arrow", "line", "redact", "highlight"].includes(item.type!) && item.points.length !== 2) return false;
     if (item.type === "text" && (typeof item.text !== "string" || item.text.length > 10000)) return false;
     return item.type !== "number" || (Number.isInteger(item.number) && item.number! > 0 && item.number! <= 9999);
   });
@@ -63,7 +63,7 @@ function distance(p: Point, a: Point, b: Point): number {
 }
 
 export function hitTest(item: Item, p: Point, ctx: CanvasRenderingContext2D, tolerance: number): boolean {
-  if (item.type === "arrow" || item.type === "pen") {
+  if (item.type === "arrow" || item.type === "pen" || item.type === "line") {
     for (let i = 1; i < item.points.length; i++) if (distance(p, item.points[i - 1], item.points[i]) <= tolerance + item.width / 2) return true;
     return false;
   }
