@@ -1,12 +1,16 @@
 import { App, Component, Modal, Notice, TFile, normalizePath } from "obsidian";
-import { bounds, clamp, clone, defaults, drawItem, hitTest, Item, moveItem, Point, Preferences, Tool } from "./model";
+import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, moveItem, Point, Preferences, Tool } from "./model";
 import { hash, imageData, readDocument, SIDECAR, writeDocument } from "./storage";
 import { chooseEmbeds, EmbedContext, replaceEmbeds } from "./embeds";
+import { canCopyFiles, copyFileToClipboard, stageClipboardFile } from "./clipboard";
 import { confirmDiscard, iconButton, promptValue, tr } from "./ui";
 
 export interface EditorHost {
   preferences: Preferences;
   remember(value: Preferences): void;
+  tool: DrawTool;
+  rememberTool(value: DrawTool): void;
+  clipboardDir: string;
   savingPaths: Set<string>;
 }
 
@@ -56,6 +60,7 @@ export class ImageAnnotatorModal extends Modal {
   constructor(app: App, private file: TFile, private embedContext: EmbedContext | null, private host: EditorHost) {
     super(app);
     this.prefs = { ...host.preferences };
+    this.tool = host.tool;
     this.initialPath = file.path;
   }
 
@@ -163,6 +168,8 @@ export class ImageAnnotatorModal extends Modal {
       const button = iconButton(group, icon, title, () => {
         if (!this.ready || this.busy) return;
         this.endDrag(true); this.panMode = false; this.setPan(false); this.tool = tool; this.selected = -1; this.refresh(); this.stage.focus();
+        // The next session starts with the last drawing tool; selecting an object is not something to resume.
+        if (tool !== "select") this.host.rememberTool(tool);
       });
       button.dataset.tool = tool;
     }
@@ -201,6 +208,7 @@ export class ImageAnnotatorModal extends Modal {
     });
     const output = this.toolbar.createDiv({ cls: "vf-ia-output" });
     this.copyButton = iconButton(output, "copy", tr("复制图片", "Copy image"), () => this.copy());
+    if (canCopyFiles(this.app)) iconButton(output, "files", tr("复制文件", "Copy file"), () => void this.copyFile());
     this.saveButton = iconButton(output, "save", tr("保存 PNG", "Save PNG"), () => void this.save());
     this.saveButton.addClass("mod-cta");
   }
@@ -433,6 +441,24 @@ export class ImageAnnotatorModal extends Modal {
         console.error("Image Annotator: clipboard failed", error); new Notice(tr("复制失败，请检查剪贴板权限", "Copy failed; check clipboard permissions"));
       }).finally(() => { this.busy = false; this.refresh(); });
     } catch (error) { console.error(error); this.busy = false; this.refresh(); new Notice(tr("复制图片失败", "Could not copy image")); }
+  }
+
+  // Copies the image as a file. Unsaved annotations are flattened into a staged PNG so the pasted file matches the canvas.
+  private async copyFile(): Promise<void> {
+    if (!this.ready || this.busy || this.drag || this.prompting) return;
+    this.busy = true; this.refresh();
+    try {
+      const unsaved = this.dirty();
+      const path = unsaved
+        ? await stageClipboardFile(this.app, this.host.clipboardDir, this.outputPath().split("/").pop()!, await (await this.png()).arrayBuffer())
+        : this.file.path;
+      await copyFileToClipboard(this.app, path);
+      const name = path.split("/").pop()!;
+      new Notice(unsaved ? `${tr("已复制为文件（含未保存的标注）", "Copied as a file, including unsaved annotations")}: ${name}` : `${tr("文件已复制", "File copied")}: ${name}`);
+    } catch (error) {
+      console.error("Image Annotator: file clipboard failed", error);
+      new Notice(tr("复制文件失败", "Could not copy the file"));
+    } finally { this.busy = false; if (!this.closed) this.refresh(); }
   }
 
   private outputPath(): string {

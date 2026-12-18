@@ -7,6 +7,12 @@ import * as embeds from "../src/embeds";
 
 installDom();
 window.notices = [];
+// Stands in for Electron's Node integration: records what would be handed to the OS shell.
+window.shellCalls = [];
+window.require = id => ({
+  child_process: { execFile(file, args, options, callback) { window.shellCalls.push({ file, args, path: options.env?.VF_IA_COPY_FILE }); callback(null); } },
+  process: { env: { SystemRoot: "C:\\Windows" } }
+})[id];
 window.api = { storage, model, embeds };
 window.initialize = async () => {
   window.app = createApp();

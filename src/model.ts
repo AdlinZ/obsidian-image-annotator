@@ -1,6 +1,8 @@
 export interface Point { x: number; y: number }
 export type DrawTool = "rect" | "arrow" | "pen" | "text" | "number" | "redact" | "highlight";
 export type Tool = "select" | DrawTool;
+export const DRAW_TOOLS: readonly DrawTool[] = ["rect", "arrow", "pen", "text", "number", "redact", "highlight"];
+export const drawTool = (value: unknown): DrawTool => DRAW_TOOLS.find(tool => tool === value) ?? "rect";
 export interface Item {
   type: DrawTool;
   color: string;
@@ -26,7 +28,7 @@ export function preferences(value: unknown): Preferences {
 
 export function validItems(value: unknown): value is Item[] {
   return Array.isArray(value) && value.length <= 10000 && value.every((item: Partial<Item> | null) => {
-    if (!item || !["rect", "arrow", "pen", "text", "number", "redact", "highlight"].includes(item.type ?? "")) return false;
+    if (!item || !DRAW_TOOLS.some(tool => tool === item.type)) return false;
     if (typeof item.color !== "string" || !/^#[\da-f]{6}$/i.test(item.color)) return false;
     if (!Number.isFinite(item.width) || item.width! < 1 || item.width! > 30 || !Number.isFinite(item.size) || item.size! < 10 || item.size! > 160) return false;
     if (!Array.isArray(item.points) || !item.points.length || item.points.length > 100000 || !item.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return false;

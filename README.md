@@ -12,13 +12,17 @@ source file.
   solid redactions, and translucent highlights.
 - Select, move, resize, recolor, and delete individual annotations. Double-click
   text or a numbered marker with the select tool to edit its content.
-- Remember the last color, line width, and text size; pick from six color swatches.
+- Remember the last drawing tool, color, line width, and text size as the defaults
+  for the next image; pick from six color swatches.
 - Zoom, fit to window, view at actual size, and pan with Space-drag or the middle
   mouse button, or use the hand button on touchscreens. Ctrl/Cmd+wheel zooms around the pointer.
 - Undo and redo annotation changes.
 - Save a PNG and editable annotation data beside the source image, then reopen
   the PNG to continue editing individual annotations.
 - Copy a flattened PNG to the clipboard where image clipboard access is available.
+- Copy the image as a file (Windows and macOS desktop) and paste it into a file
+  manager or another app, such as a Google Drive folder. Unsaved annotations are
+  included: the flattened PNG is staged in the plugin's own folder until the next copy.
 - Replace one chosen image embed or all matching embeds in the current note.
 - Confirm before discarding unsaved changes; prevent duplicate and conflicting saves.
 
@@ -54,7 +58,9 @@ files. Animated images are flattened to the frame displayed when opened.
 ## Privacy
 
 Image Annotator works entirely inside your vault. It does not use the network,
-collect telemetry, or access files outside the vault.
+collect telemetry, or access files outside the vault. **Copy file** asks the
+operating system (PowerShell on Windows, `osascript` on macOS) to place the file
+on the clipboard.
 
 The companion JSON contains the original, unredacted base image. Share only the
 flattened PNG or the copied image when sharing redacted content. Clipboard output

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remember the last drawing tool and open the next image with it selected.
+- Add **Copy file** beside the save button (Windows and macOS desktop): copies
+  the image as a file for pasting into a file manager or another app. Unsaved
+  annotations are flattened into a PNG staged in the plugin's own folder.
+
 ## 1.0.2
 
 - Edit individual annotations: selection, movement, resizing, deletion, styles,

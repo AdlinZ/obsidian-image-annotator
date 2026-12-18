@@ -53,7 +53,18 @@ export class TFile {
   get parent() { return { path: this.path.includes("/") ? this.path.slice(0, this.path.lastIndexOf("/")) : "/" }; }
 }
 export class App {}
+export const Platform = { isDesktopApp: true, isWin: true, isMacOS: false };
+export class FileSystemAdapter {
+  files = new Map();
+  getFullPath(path) { return `C:\\vault\\${path.replace(/\//g, "\\")}`; }
+  async exists(path) { return this.files.has(path) || [...this.files.keys()].some(key => key.startsWith(`${path}/`)); }
+  async mkdir() {}
+  async list(path) { return { files: [...this.files.keys()].filter(key => key.startsWith(`${path}/`)), folders: [] }; }
+  async remove(path) { this.files.delete(path); }
+  async writeBinary(path, bytes) { this.files.set(path, bytes.slice(0)); }
+}
 export class Plugin extends Component {
+  manifest = { id: "image-annotator", dir: ".obsidian/plugins/image-annotator" };
   constructor(app) { super(); this.app = app; }
   async loadData() { return window.pluginData; }
   async saveData(value) { window.pluginData = value; }
@@ -72,7 +83,7 @@ export function createApp() {
   const emit = (event, ...args) => (listeners.get(event) ?? []).forEach(fn => fn(...args));
   const on = (event, callback) => { const list = listeners.get(event) ?? []; list.push(callback); listeners.set(event, list); return () => { list.splice(list.indexOf(callback), 1); }; };
   app.vault = {
-    fail: null, writes: 0,
+    fail: null, writes: 0, configDir: ".obsidian", adapter: new FileSystemAdapter(),
     getAbstractFileByPath: path => entries.get(path)?.file ?? null,
     getFiles: () => [...entries.values()].map(entry => entry.file),
     async create(path, value) { return this.createBinary(path, new TextEncoder().encode(value).buffer); },

@@ -1,7 +1,7 @@
 import { Menu, Notice, Plugin, TFile, normalizePath } from "obsidian";
 import { ImageAnnotatorModal } from "./editor";
 import { EmbedContext } from "./embeds";
-import { defaults, preferences, Preferences } from "./model";
+import { defaults, DrawTool, drawTool, preferences, Preferences } from "./model";
 import { SIDECAR } from "./storage";
 import { tr } from "./ui";
 
@@ -11,6 +11,7 @@ function isImageFile(file: TFile): boolean { return IMAGE_EXTENSIONS.has(file.ex
 
 export default class ImageAnnotatorPlugin extends Plugin {
   preferences: Preferences = { ...defaults };
+  tool: DrawTool = "rect";
   savingPaths = new Set<string>();
   private preferenceWrite: Promise<void> = Promise.resolve();
   private imageConverterMenuOwner: ImageConverterMenuOwner | null = null;
@@ -19,7 +20,9 @@ export default class ImageAnnotatorPlugin extends Plugin {
 
   async onload(): Promise<void> {
     const data: unknown = await this.loadData();
-    this.preferences = preferences((data as { preferences?: unknown } | null)?.preferences);
+    const stored = data as { preferences?: unknown; tool?: unknown } | null;
+    this.preferences = preferences(stored?.preferences);
+    this.tool = drawTool(stored?.tool);
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
       if (!(file instanceof TFile) || !isImageFile(file)) return;
       menu.addItem(item => item.setTitle(tr("标注图片", "Annotate image")).setIcon("square-dashed").onClick(() => this.openAnnotator(file)));
@@ -62,8 +65,23 @@ export default class ImageAnnotatorPlugin extends Plugin {
 
   remember(value: Preferences): void {
     this.preferences = preferences(value);
-    const snapshot = { ...this.preferences };
-    this.preferenceWrite = this.preferenceWrite.then(() => this.saveData({ preferences: snapshot })).catch(error => {
+    this.persist();
+  }
+
+  rememberTool(value: DrawTool): void {
+    if (value === this.tool) return;
+    this.tool = value;
+    this.persist();
+  }
+
+  /** Flattened PNGs staged for "Copy file" live in the plugin's own folder, inside the vault. */
+  get clipboardDir(): string {
+    return normalizePath(`${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/clipboard`);
+  }
+
+  private persist(): void {
+    const snapshot = { preferences: { ...this.preferences }, tool: this.tool };
+    this.preferenceWrite = this.preferenceWrite.then(() => this.saveData(snapshot)).catch(error => {
       console.error("Image Annotator: could not save preferences", error);
       new Notice(tr("常用样式保存失败", "Could not save style preferences"));
     });

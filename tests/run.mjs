@@ -44,7 +44,8 @@ try {
   await test("All eight tools render and canvas contains source pixels", async () => {
     assert.equal(await page.locator("button[data-tool]").count(), 8);
     assert.equal(await page.evaluate(() => window.editor.ctx.getImageData(1, 1, 1, 1).data[3]), 255);
-    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 19);
+    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 20);
+    assert.equal(await page.evaluate(() => editor.tool), "rect");
   });
   await test("Rectangle, arrow, pen, redaction and highlight gestures", async () => {
     await draw("rect", [40, 100], [360, 155]);
@@ -118,6 +119,22 @@ try {
     });
     assert.equal(result.width, 1200); assert.equal(result.height, 720); assert.deepEqual(result.pixel, [17,17,17,255]); assert.equal(result.hash, result.exportHash);
   });
+  await test("Copy file with unsaved annotations stages a flattened PNG outside the note folders", async () => {
+    await page.getByRole("button", { name: "复制文件", exact: true }).click();
+    await page.waitForFunction(() => notices.some(notice => notice.startsWith("已复制为文件")));
+    const result = await page.evaluate(async () => {
+      const staged = ".obsidian/plugins/image-annotator/clipboard/sample-annotated.png";
+      return { calls: shellCalls, staged: [...app.vault.adapter.files.keys()], vault: app.vault.getFiles().map(file => file.path),
+        same: await api.storage.hash(app.vault.adapter.files.get(staged)) === await api.storage.hash(await (await editor.png()).arrayBuffer()), dirty: editor.dirty() };
+    });
+    assert.equal(result.calls.length, 1);
+    assert.match(result.calls[0].file, /powershell\.exe$/);
+    assert.equal(result.calls[0].args.at(-1), "Set-Clipboard -LiteralPath $env:VF_IA_COPY_FILE");
+    assert.equal(result.calls[0].path, "C:\\vault\\.obsidian\\plugins\\image-annotator\\clipboard\\sample-annotated.png");
+    assert.deepEqual(result.staged, [".obsidian/plugins/image-annotator/clipboard/sample-annotated.png"]);
+    assert.deepEqual(result.vault, ["sample.png", "note.md"]);
+    assert.equal(result.same, true); assert.equal(result.dirty, true);
+  });
   await page.screenshot({ path: `${qa}/desktop.png` });
   const savedItems = await items();
   await test("Duplicate save guarded; only the chosen occurrence is replaced", async () => {
@@ -134,6 +151,25 @@ try {
     await open("sample-annotated.png"); assert.deepEqual(await items(), savedItems);
     assert.equal(await page.evaluate(() => editor.dirty()), false);
     assert.equal(await page.evaluate(() => editor.prefs.color), "#2563eb");
+  });
+  await test("Last drawing tool is the default next time, across plugin reloads", async () => {
+    // Text was the last drawing tool before the save; the select tool used afterwards is not remembered.
+    assert.equal(await page.evaluate(() => editor.tool), "text");
+    assert.equal(await page.locator('[data-tool="text"]').getAttribute("aria-pressed"), "true");
+    await page.waitForFunction(() => window.pluginData?.tool === "text");
+    const reloaded = await page.evaluate(async () => {
+      const fresh = new plugin.constructor(app); await fresh.onload(); const state = { tool: fresh.tool, color: fresh.preferences.color }; fresh.unload();
+      const saved = pluginData; pluginData = { preferences: saved.preferences, tool: "select" };
+      const invalid = new plugin.constructor(app); await invalid.onload(); state.invalid = invalid.tool; invalid.unload();
+      pluginData = saved; return state;
+    });
+    assert.deepEqual(reloaded, { tool: "text", color: "#2563eb", invalid: "rect" });
+  });
+  await test("Copy file without unsaved changes copies the vault file itself", async () => {
+    await page.getByRole("button", { name: "复制文件", exact: true }).click();
+    await page.waitForFunction(() => notices.includes("文件已复制: sample-annotated.png"));
+    const calls = await page.evaluate(() => shellCalls);
+    assert.equal(calls.length, 2); assert.equal(calls[1].path, "C:\\vault\\sample-annotated.png");
   });
   await test("Unsaved close confirmation preserves work when cancelled", async () => {
     await page.evaluate(() => { editor.selected = 5; editor.refresh(); });
