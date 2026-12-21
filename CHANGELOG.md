@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Drag a rectangle, arrow, line, or highlight right after drawing it to move it,
+  without switching to the Select tool. Drag a side or corner of a rectangle or
+  highlight to adjust its edges one at a time.
+- Text stays selected after it is placed: drag it to move it, drag its corner
+  handle or change **Size** to resize it, or double-click it to edit it.
+- Attach a picture to the image with Ctrl+V or the **Paste image** button. It
+  appears as a small badge with an optional title, on top of everything else;
+  double-click the badge in the editor to view the picture at full size. The
+  badge can be moved, resized, retitled, and deleted like other annotations.
+- Click a picture badge on an annotated image in a note to view the picture,
+  without opening the editor. Presses on a badge no longer reach the
+  image underneath, so it does not zoom.
+- Annotate a pasted picture itself: **Annotate this picture** in the picture
+  viewer opens it in an editor of its own, and its annotations stay editable.
+- Drag the text, title, and picture dialogs by their title.
+- List **Annotate image** first when right-clicking an image in a note.
+- Resize the editor window by dragging any side or corner; the size is
+  remembered, and a double-click on a side or corner restores the default.
+- With **Select**, drag a side or corner of any rectangle or highlight to
+  resize it; the cursor shows what a press will do.
+- Pick a colour right after drawing something to recolour it; the colour also
+  stays the default for what is drawn next.
 - Add a **Line** tool next to the pen for drawing straight lines.
 - Refresh images already shown in notes after saving over an annotated image.
   Previously only the first save appeared until the note was reopened.

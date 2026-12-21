@@ -10,6 +10,9 @@ source file.
 
 - Draw rectangles, arrows, freehand marks, straight lines, multiline text, numbered markers,
   solid redactions, and translucent highlights.
+- Attach a picture from the clipboard (Ctrl+V or the toolbar button). It shows as a
+  small titled badge; click the badge on the image in a note, or double-click it in the
+  editor, to view the picture at full size. The saved PNG contains only the badge.
 - Select, move, resize, recolor, and delete individual annotations. Double-click
   text or a numbered marker with the select tool to edit its content.
 - Remember the last drawing tool, color, line width, and text size as the defaults

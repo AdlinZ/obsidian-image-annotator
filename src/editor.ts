@@ -1,17 +1,44 @@
 import { App, Component, Modal, Notice, TFile, normalizePath } from "obsidian";
-import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, moveItem, Point, Preferences, Tool } from "./model";
-import { hash, imageData, readDocument, SIDECAR, writeDocument } from "./storage";
+import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, ItemType, moveItem, Point, Preferences, Tool } from "./model";
+import { hash, imageData, Layer, PictureEdit, readDocument, SIDECAR, writeDocument } from "./storage";
 import { chooseEmbeds, EmbedContext, refreshImages, replaceEmbeds } from "./embeds";
 import { canCopyFiles, copyFileToClipboard, stageClipboardFile } from "./clipboard";
-import { confirmDiscard, iconButton, promptValue, tr } from "./ui";
+import { confirmDiscard, iconButton, makeResizable, PictureModal, promptValue, Size, tr } from "./ui";
 
 export interface EditorHost {
   preferences: Preferences;
   remember(value: Preferences): void;
   tool: DrawTool;
   rememberTool(value: DrawTool): void;
+  // The size the editor window was last dragged to, or null for the default.
+  windowSize: Size | null;
+  rememberWindowSize(value: Size | null): void;
   clipboardDir: string;
   savingPaths: Set<string>;
+}
+
+const MOVABLE: readonly ItemType[] = ["rect", "arrow", "line", "highlight", "text", "image"];
+const EDITABLE: readonly ItemType[] = ["text", "number", "image"];
+const CURSORS = ["move", "ew", "ns", "nwse", "nesw"] as const;
+type DragKind = "draw" | "move" | "edge" | "resize" | "pan";
+interface Edges { l: boolean; r: boolean; t: boolean; b: boolean }
+type Grab = "move" | "resize" | Edges;
+function decode(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("Image decode failed"));
+    image.src = src;
+  });
+}
+
+// A pasted picture opened for annotating on its own: nothing is read from or written to a file, the result is handed back.
+export interface NestedSource {
+  title: string;
+  baseImage: string;
+  items: Item[];
+  save(result: PictureEdit): void | Promise<void>;
+  closed?(): void;
 }
 
 export class ImageAnnotatorModal extends Modal {
@@ -39,6 +66,10 @@ export class ImageAnnotatorModal extends Modal {
   private originalHash = "";
   private initialPath = "";
   private items: Item[] = [];
+  // Pasted pictures as PNG data URLs by asset id, for the viewer and the saved document.
+  private assetData = new Map<string, string>();
+  // Editable sources of the pasted pictures that were annotated, by the asset id of the flattened result.
+  private layers = new Map<string, Layer>();
   private past: Item[][] = [];
   private future: Item[][] = [];
   private savedState = "[]";
@@ -55,9 +86,14 @@ export class ImageAnnotatorModal extends Modal {
   private spaceDown = false;
   private panMode = false;
   private draft: Item | null = null;
-  private drag: { kind: "draw" | "move" | "resize" | "pan"; start: Point; before: Item[]; scrollX: number; scrollY: number; pointer: number } | null = null;
+  // Index of the object just made with the current tool. Picking a colour recolours it, and most kinds (not pen
+  // strokes, redactions or numbers) can be dragged to a new place without switching to Select.
+  // A rectangle or highlight can also have each side (or a corner) dragged on its own. Text just placed is also
+  // selected, so its handle, the size field and the colours keep working on it.
+  private recent = -1;
+  private drag: { kind: DragKind; index: number; edges: Edges | null; start: Point; before: Item[]; scrollX: number; scrollY: number; pointer: number } | null = null;
 
-  constructor(app: App, private file: TFile, private embedContext: EmbedContext | null, private host: EditorHost) {
+  constructor(app: App, private file: TFile, private embedContext: EmbedContext | null, private host: EditorHost, private nested: NestedSource | null = null) {
     super(app);
     this.prefs = { ...host.preferences };
     this.tool = host.tool;
@@ -67,7 +103,8 @@ export class ImageAnnotatorModal extends Modal {
   onOpen(): void {
     this.events.load();
     this.modalEl.addClass("vf-image-annotator-modal");
-    this.setTitle(this.file.name);
+    makeResizable(this, this.host.windowSize, value => this.host.rememberWindowSize(value));
+    this.setTitle(this.nested ? `${this.file.name} › ${this.nested.title || tr("贴图", "Pasted picture")}` : this.file.name);
     const shell = this.contentEl.createDiv({ cls: "vf-ia-shell" });
     this.toolbar = shell.createDiv({ cls: "vf-ia-toolbar", attr: { "aria-label": tr("标注工具", "Annotation tools") } });
     this.buildToolbar();
@@ -84,8 +121,9 @@ export class ImageAnnotatorModal extends Modal {
     this.events.registerDomEvent(this.stage, "pointermove", this.pointerMove);
     this.events.registerDomEvent(this.stage, "pointerup", () => this.endDrag(false));
     this.events.registerDomEvent(this.stage, "pointercancel", () => this.endDrag(true));
-    this.events.registerDomEvent(this.canvas, "dblclick", () => { if (this.tool === "select") void this.editSelected(); });
+    this.events.registerDomEvent(this.stage, "dblclick", this.doubleClick);
     this.events.registerDomEvent(this.modalEl, "keydown", this.keyDown);
+    this.events.registerDomEvent(this.modalEl.ownerDocument, "paste", this.paste);
     this.events.registerDomEvent(this.modalEl.ownerDocument, "keyup", event => { if (event.code === "Space") this.setPan(false); });
     this.events.registerDomEvent(this.modalEl.ownerDocument.defaultView!, "blur", () => { this.setPan(false); this.endDrag(true); });
     this.events.registerDomEvent(this.stage, "wheel", event => {
@@ -119,9 +157,20 @@ export class ImageAnnotatorModal extends Modal {
     } else { this.closed = true; super.close(); }
   }
 
-  onClose(): void { this.closed = true; this.events.unload(); this.contentEl.empty(); }
+  onClose(): void { this.closed = true; this.events.unload(); this.contentEl.empty(); this.nested?.closed?.(); }
 
   private async load(): Promise<void> {
+    if (this.nested) {
+      this.image = await decode(this.nested.baseImage);
+      if (this.closed) return;
+      this.canvas.width = this.image.naturalWidth; this.canvas.height = this.image.naturalHeight;
+      this.baseImage = this.nested.baseImage;
+      this.items = clone(this.nested.items);
+      this.savedState = JSON.stringify(this.items);
+      this.ready = true;
+      this.fit(); this.refresh(); this.stage.focus();
+      return;
+    }
     const bytes = await this.app.vault.readBinary(this.file);
     this.originalHash = await hash(bytes);
     const document = await readDocument(this.app, this.file, bytes);
@@ -146,6 +195,8 @@ export class ImageAnnotatorModal extends Modal {
         this.image.src = this.baseImage;
       });
     }
+    for (const [id, data] of Object.entries(document?.assets ?? {})) this.assetData.set(id, data);
+    for (const [id, layer] of Object.entries(document?.layers ?? {})) this.layers.set(id, layer);
     if (this.closed) return;
     this.sourcePath = document?.sourcePath ?? this.file.path;
     this.items = document ? clone(document.items) : [];
@@ -167,12 +218,13 @@ export class ImageAnnotatorModal extends Modal {
     for (const [tool, icon, title] of tools) {
       const button = iconButton(group, icon, title, () => {
         if (!this.ready || this.busy) return;
-        this.endDrag(true); this.panMode = false; this.setPan(false); this.tool = tool; this.selected = -1; this.refresh(); this.stage.focus();
+        this.endDrag(true); this.panMode = false; this.setPan(false); this.tool = tool; this.selected = -1; this.recent = -1; this.refresh(); this.stage.focus();
         // The next session starts with the last drawing tool; selecting an object is not something to resume.
         if (tool !== "select") this.host.rememberTool(tool);
       });
       button.dataset.tool = tool;
     }
+    if (!this.nested) iconButton(group, "image-plus", tr("粘贴图片", "Paste image"), () => void this.pasteFromClipboard());
     const settings = this.toolbar.createDiv({ cls: "vf-ia-settings-group" });
     for (const color of ["#e11d48", "#facc15", "#16a34a", "#2563eb", "#111111", "#ffffff"]) {
       const swatch = settings.createEl("button", { cls: "vf-ia-swatch", attr: { type: "button", title: color, "aria-label": color } });
@@ -208,7 +260,7 @@ export class ImageAnnotatorModal extends Modal {
     });
     const output = this.toolbar.createDiv({ cls: "vf-ia-output" });
     this.copyButton = iconButton(output, "copy", tr("复制图片", "Copy image"), () => this.copy());
-    if (canCopyFiles(this.app)) iconButton(output, "files", tr("复制文件", "Copy file"), () => void this.copyFile());
+    if (!this.nested && canCopyFiles(this.app)) iconButton(output, "files", tr("复制文件", "Copy file"), () => void this.copyFile());
     this.saveButton = iconButton(output, "save", tr("保存 PNG", "Save PNG"), () => void this.save());
     this.saveButton.addClass("mod-cta");
   }
@@ -216,10 +268,11 @@ export class ImageAnnotatorModal extends Modal {
   private changeStyle(value: Partial<Preferences>): void {
     if (!this.ready || this.busy || this.drag) return;
     this.prefs = { ...this.prefs, ...value };
-    const item = this.items[this.selected];
+    // A selected object takes every style; one that was only just drawn takes the colour.
+    const index = this.selected >= 0 ? this.selected : value.color !== undefined ? this.recent : -1, item = this.items[index];
     if (item) {
       const before = clone(this.items);
-      this.items[this.selected] = { ...item, ...value };
+      this.items[index] = { ...item, ...(this.selected >= 0 ? value : { color: value.color }) };
       this.commit(before);
     }
     this.host.remember({ ...this.prefs });
@@ -249,7 +302,7 @@ export class ImageAnnotatorModal extends Modal {
     this.draw();
   }
 
-  private point(event: PointerEvent): Point {
+  private point(event: MouseEvent): Point {
     const rect = this.canvas.getBoundingClientRect();
     return { x: clamp((event.clientX - rect.left) / this.zoom, 0, this.canvas.width), y: clamp((event.clientY - rect.top) / this.zoom, 0, this.canvas.height) };
   }
@@ -260,8 +313,8 @@ export class ImageAnnotatorModal extends Modal {
     event.preventDefault();
     this.stage.focus();
     const p = this.point(event), before = clone(this.items);
-    const begin = (kind: "draw" | "move" | "resize" | "pan"): void => {
-      this.drag = { kind, start: kind === "pan" ? { x: event.clientX, y: event.clientY } : p, before, scrollX: this.stage.scrollLeft, scrollY: this.stage.scrollTop, pointer: event.pointerId };
+    const begin = (kind: DragKind, index = this.selected, edges: Edges | null = null): void => {
+      this.drag = { kind, index, edges, start: kind === "pan" ? { x: event.clientX, y: event.clientY } : p, before, scrollX: this.stage.scrollLeft, scrollY: this.stage.scrollTop, pointer: event.pointerId };
       this.stage.setPointerCapture(event.pointerId);
     };
     if (this.spaceDown || this.panMode || event.button === 1) { begin("pan"); return; }
@@ -271,18 +324,21 @@ export class ImageAnnotatorModal extends Modal {
         const b = bounds(selected, this.ctx);
         if (Math.hypot(p.x - b.x - b.w, p.y - b.y - b.h) < 12 / this.zoom) { begin("resize"); return; }
       }
-      this.selected = -1;
-      for (let i = this.items.length - 1; i >= 0; i--) if (hitTest(this.items[i], p, this.ctx, 7 / this.zoom)) { this.selected = i; break; }
-      if (this.selected >= 0) begin("move");
+      const hit = this.selectGrab(p);
+      this.selected = hit ? hit.index : -1;
+      if (hit) begin(hit.edges ? "edge" : "move", hit.index, hit.edges);
       this.refresh();
       return;
     }
-    if (this.tool === "text") { void this.addText(p); return; }
+    const grab = this.recentGrab(p);
+    if (grab) { begin(typeof grab === "string" ? grab : "edge", this.recent, typeof grab === "string" ? null : grab); return; }
+    this.selected = -1; this.recent = -1;
+    if (this.tool === "text") { this.refresh(); void this.addText(p); return; }
     const item: Item = { type: this.tool, ...this.prefs, points: [p, { ...p }] };
     if (this.tool === "number") {
       item.points = [p];
       item.number = Math.min(9999, Math.max(0, ...this.items.filter(i => i.type === "number").map(i => i.number ?? 0)) + 1);
-      this.items.push(item); this.commit(before); this.refresh(); return;
+      this.items.push(item); this.recent = this.items.length - 1; this.commit(before); this.refresh(); return;
     }
     if (this.tool === "pen") item.points = [p];
     this.draft = item;
@@ -292,7 +348,8 @@ export class ImageAnnotatorModal extends Modal {
 
   private pointerMove = (event: PointerEvent): void => {
     const drag = this.drag;
-    if (!drag || drag.pointer !== event.pointerId) return;
+    if (!drag) { this.setCursor(event.target === this.canvas ? this.hoverGrab(this.point(event)) : null); return; }
+    if (drag.pointer !== event.pointerId) return;
     const p = this.point(event);
     if (drag.kind === "pan") {
       this.stage.scrollLeft = drag.scrollX - event.clientX + drag.start.x;
@@ -303,14 +360,19 @@ export class ImageAnnotatorModal extends Modal {
         if (Math.hypot(p.x - previous.x, p.y - previous.y) > 0.7 / this.zoom && this.draft.points.length < 100000) this.draft.points.push(p);
       } else this.draft.points[1] = p;
     } else if (drag.kind === "move") {
-      this.items[this.selected] = moveItem(drag.before[this.selected], p.x - drag.start.x, p.y - drag.start.y);
+      this.items[drag.index] = moveItem(drag.before[drag.index], p.x - drag.start.x, p.y - drag.start.y);
+    } else if (drag.kind === "edge" && drag.edges) {
+      const item = drag.before[drag.index], b = bounds(item, this.ctx), e = drag.edges, dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      const x1 = b.x + (e.l ? dx : 0), x2 = b.x + b.w + (e.r ? dx : 0), y1 = b.y + (e.t ? dy : 0), y2 = b.y + b.h + (e.b ? dy : 0);
+      // A side dragged past the opposite one flips the shape; a collapsed shape is not accepted.
+      if (Math.abs(x2 - x1) >= 1 && Math.abs(y2 - y1) >= 1) this.items[drag.index] = { ...item, points: [{ x: Math.min(x1, x2), y: Math.min(y1, y2) }, { x: Math.max(x1, x2), y: Math.max(y1, y2) }] };
     } else if (drag.kind === "resize") {
-      const item = drag.before[this.selected], b = bounds(item, this.ctx);
+      const item = drag.before[drag.index], b = bounds(item, this.ctx);
       const sx = Math.max(0.1, (p.x - b.x) / Math.max(1, b.w)), sy = Math.max(0.1, (p.y - b.y) / Math.max(1, b.h));
-      if (item.type === "text" || item.type === "number") {
+      if (item.type === "text" || item.type === "number" || item.type === "image") {
         const size = clamp(item.size * Math.max(sx, sy), 10, 160), ratio = size / item.size;
-        this.items[this.selected] = { ...item, size, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * ratio, y: b.y + (point.y - b.y) * ratio })) };
-      } else this.items[this.selected] = { ...item, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * sx, y: b.y + (point.y - b.y) * sy })) };
+        this.items[drag.index] = { ...item, size, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * ratio, y: b.y + (point.y - b.y) * ratio })) };
+      } else this.items[drag.index] = { ...item, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * sx, y: b.y + (point.y - b.y) * sy })) };
     }
     this.draw();
   };
@@ -325,10 +387,65 @@ export class ImageAnnotatorModal extends Modal {
       const first = this.draft.points[0], last = this.draft.points[this.draft.points.length - 1];
       const valid = this.draft.type === "pen" ? this.draft.points.length > 1 : this.draft.type === "arrow" || this.draft.type === "line" ? Math.hypot(last.x - first.x, last.y - first.y) > 2 : Math.abs(last.x - first.x) > 2 && Math.abs(last.y - first.y) > 2;
       if (valid) this.items.push(this.draft);
+      this.recent = valid ? this.items.length - 1 : -1;
     }
     this.draft = null;
     if (!cancel && drag.kind !== "pan") this.commit(drag.before);
     this.refresh();
+  }
+
+  // What pressing at p does to the shape just drawn: move it, drag some of its sides, or nothing (draw a new shape).
+  private recentGrab(p: Point): Grab | null { return this.grabAt(this.recent, p); }
+
+  // With Select, the object a press at p takes hold of: the topmost one there, as a whole or (edges) by a side of
+  // a rectangle or highlight. A rectangle is picked up by its outline, so only once it is selected do its sides
+  // resize it and its inside move it; the selected object's sides come first, so a thin one can still be caught.
+  private selectGrab(p: Point): { index: number; edges: Edges | null } | null {
+    const grab = (index: number): Grab | null => { const found = this.grabAt(index, p); return found === "resize" ? null : found; };
+    const sides = (found: Grab | null): Edges | null => found && typeof found !== "string" ? found : null;
+    const own = grab(this.selected);
+    if (sides(own)) return { index: this.selected, edges: sides(own) };
+    for (let i = this.items.length - 1; i >= 0; i--) if (hitTest(this.items[i], p, this.ctx, 7 / this.zoom)) return { index: i, edges: this.items[i].type === "highlight" ? sides(grab(i)) : null };
+    return own ? { index: this.selected, edges: null } : null;
+  }
+
+  // What the cursor should show at p while nothing is being dragged.
+  private hoverGrab(p: Point): Grab | null {
+    if (this.tool !== "select") return this.recentGrab(p);
+    if (this.spaceDown || this.panMode) return null;
+    const selected = this.items[this.selected];
+    if (selected) {
+      const b = bounds(selected, this.ctx);
+      if (Math.hypot(p.x - b.x - b.w, p.y - b.y - b.h) < 12 / this.zoom) return "resize";
+    }
+    const hit = this.selectGrab(p);
+    return hit ? hit.edges ?? "move" : null;
+  }
+
+  private grabAt(index: number, p: Point): Grab | null {
+    const item = this.items[index];
+    if (!item || this.spaceDown || this.panMode || !MOVABLE.includes(item.type)) return null;
+    const tolerance = 7 / this.zoom;
+    if (item.type === "text" || item.type === "image") {
+      const box = bounds(item, this.ctx);
+      if (Math.hypot(p.x - box.x - box.w, p.y - box.y - box.h) < 12 / this.zoom) return "resize";
+    }
+    if (item.type !== "rect" && item.type !== "highlight") return hitTest(item, p, this.ctx, tolerance) ? "move" : null;
+    // The sides are grabbed from inside the shape and nothing outside it reacts (beyond a rectangle's own stroke),
+    // so that the next shape can be started right beside this one (a highlight on the following line of text, say).
+    // Only a shape too thin to hold that band inside gets the rest of it outside, so its sides can still be caught.
+    const b = bounds(item, this.ctx), stroke = item.type === "rect" ? item.width / 2 : 0, reach = stroke + 5 / this.zoom;
+    // The middle third always moves, so a small shape cannot become all border.
+    const inX = Math.min(reach, b.w / 3), inY = Math.min(reach, b.h / 3), outX = stroke + reach - inX, outY = stroke + reach - inY;
+    if (p.x < b.x - outX || p.x > b.x + b.w + outX || p.y < b.y - outY || p.y > b.y + b.h + outY) return null;
+    const edges = { l: p.x - b.x <= inX, r: b.x + b.w - p.x <= inX, t: p.y - b.y <= inY, b: b.y + b.h - p.y <= inY };
+    return edges.l || edges.r || edges.t || edges.b ? edges : "move";
+  }
+
+  private setCursor(grab: Grab | null): void {
+    const cursor = !grab ? "" : grab === "move" ? "move" : grab === "resize" ? "nwse" : (grab.l || grab.r) && (grab.t || grab.b) ? (grab.l === grab.t ? "nwse" : "nesw") : grab.l || grab.r ? "ew" : "ns";
+    for (const name of CURSORS) this.canvas?.toggleClass(`vf-ia-${name}`, name === cursor);
+    this.canvas?.toggleClass("vf-ia-grab", !!cursor);
   }
 
   private async addText(p: Point): Promise<void> {
@@ -338,26 +455,131 @@ export class ImageAnnotatorModal extends Modal {
     if (this.closed || value === null) return;
     const before = clone(this.items);
     this.items.push({ type: "text", ...this.prefs, points: [p], text: value });
+    if (this.tool === "text") this.selected = this.recent = this.items.length - 1;
     this.commit(before); this.refresh();
+  }
+
+  private paste = (event: ClipboardEvent): void => {
+    if ((event.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable=true]")) return;
+    const file = Array.from(event.clipboardData?.files ?? []).find(candidate => candidate.type.startsWith("image/"));
+    if (!file || !this.canPaste()) return;
+    event.preventDefault();
+    void this.addSticker(file);
+  };
+
+  private canPaste(): boolean { return !this.nested && this.ready && !this.busy && !this.drag && !this.prompting && !this.closing && !this.closed; }
+
+  private async pasteFromClipboard(): Promise<void> {
+    if (!this.canPaste()) return;
+    let picture: Blob | null = null;
+    try {
+      for (const entry of await navigator.clipboard.read()) {
+        const type = entry.types.find(candidate => candidate.startsWith("image/"));
+        if (type) { picture = await entry.getType(type); break; }
+      }
+    } catch (error) {
+      console.error("Image Annotator: clipboard read failed", error);
+      new Notice(tr("无法读取剪贴板，请改用 Ctrl+V 粘贴", "Could not read the clipboard; paste with Ctrl+V instead")); return;
+    }
+    if (!picture) { new Notice(tr("剪贴板中没有图片", "The clipboard has no image")); return; }
+    if (this.canPaste()) await this.addSticker(picture);
+  }
+
+  // Keeps the picture at a readable resolution and leaves only a small titled badge on the image, on top of
+  // everything else and selected so it can be placed at once. The picture is opened from the badge.
+  private async addSticker(blob: Blob): Promise<void> {
+    this.busy = true; this.refresh();
+    let id = "";
+    try {
+      const url = URL.createObjectURL(blob);
+      let source: HTMLImageElement;
+      try { source = await decode(url); } finally { URL.revokeObjectURL(url); }
+      if (!source.naturalWidth || !source.naturalHeight) throw new Error("Empty image");
+      const shrink = Math.min(1, 4096 / Math.max(source.naturalWidth, source.naturalHeight));
+      const picture = this.canvas.cloneNode(false) as HTMLCanvasElement;
+      picture.width = Math.max(1, Math.round(source.naturalWidth * shrink)); picture.height = Math.max(1, Math.round(source.naturalHeight * shrink));
+      picture.getContext("2d")!.drawImage(source, 0, 0, picture.width, picture.height);
+      const data = picture.toDataURL("image/png");
+      id = await hash(new TextEncoder().encode(data).buffer);
+      this.assetData.set(id, data);
+    } catch (error) {
+      console.error("Image Annotator: paste failed", error);
+      new Notice(tr("无法粘贴这张图片", "Could not paste this image"));
+      return;
+    } finally { this.busy = false; if (!this.closed) this.refresh(); }
+    if (this.closed) return;
+    this.prompting = true;
+    const title = await promptValue(this.app, "", "title");
+    this.prompting = false;
+    if (this.closed || title === null) return;
+    const h = this.prefs.size * 1.25, stage = this.stage.getBoundingClientRect(), rect = this.canvas.getBoundingClientRect();
+    const x = clamp((stage.left + this.stage.clientWidth / 2 - rect.left) / this.zoom - h / 2, 0, Math.max(0, this.canvas.width - h));
+    const y = clamp((stage.top + this.stage.clientHeight / 2 - rect.top) / this.zoom - h / 2, 0, Math.max(0, this.canvas.height - h));
+    const before = clone(this.items);
+    this.items.push({ type: "image", ...this.prefs, points: [{ x, y }], text: title, image: id });
+    this.selected = this.items.length - 1; this.recent = this.tool === "select" ? -1 : this.selected;
+    this.commit(before); this.refresh(); this.stage.focus();
+  }
+
+  // Double-click opens a picture badge, or edits text and numbers that are selected.
+  private doubleClick = (event: MouseEvent): void => {
+    if (!this.ready || this.busy || this.prompting || this.drag) return;
+    // A drag captures the pointer, so the event may arrive on the stage instead of the canvas; the position decides.
+    const p = this.point(event), within = (candidate: Item): boolean => hitTest(candidate, p, this.ctx, 7 / this.zoom);
+    let item: Item | undefined = this.tool === "select" || this.recent >= 0 && this.selected === this.recent ? this.items[this.selected] : undefined;
+    if (item && !within(item)) item = undefined;
+    if (!item && this.tool !== "select" && this.tool !== "text" && this.tool !== "number") {
+      // With a drawing tool active a badge still opens, so a saved image can be read without switching tools.
+      item = [...this.items].reverse().find(candidate => candidate.type === "image" && within(candidate));
+    }
+    if (item?.type === "image") this.openPicture(item);
+    else if (item) void this.editSelected();
+  };
+
+  private openPicture(item: Item): void {
+    const data = this.assetData.get(item.image ?? ""), index = this.items.indexOf(item);
+    if (!data) return;
+    this.prompting = true;
+    new PictureModal(this.app, item.text ?? "", data, () => { this.prompting = false; }, () => this.annotatePicture(index)).open();
+  }
+
+  // Opens the pasted picture in an editor of its own. Saving there swaps the badge to the annotated picture, as one undo step.
+  private annotatePicture(index: number): void {
+    const badge = this.items[index], id = badge?.image ?? "", data = this.assetData.get(id);
+    if (!badge || !data || this.closed) return;
+    const layer = this.layers.get(id) ?? { baseImage: data, items: [] };
+    this.prompting = true;
+    new ImageAnnotatorModal(this.app, this.file, null, this.host, {
+      title: badge.text ?? "", baseImage: layer.baseImage, items: layer.items,
+      save: result => {
+        if (result.id === id || this.items[index]?.image !== id) return;
+        this.assetData.set(result.id, result.data);
+        if (result.items.length) this.layers.set(result.id, { baseImage: result.baseImage, items: result.items });
+        const before = clone(this.items);
+        this.items[index] = { ...this.items[index], image: result.id };
+        this.commit(before);
+      },
+      closed: () => { this.prompting = false; if (!this.closed) this.refresh(); }
+    }).open();
   }
 
   private async editSelected(): Promise<void> {
     const item = this.items[this.selected];
-    if (!item || this.busy || this.drag || this.prompting || !["text", "number"].includes(item.type)) return;
+    if (!item || this.busy || this.drag || this.prompting || !EDITABLE.includes(item.type)) return;
     this.prompting = true;
-    const value = await promptValue(this.app, item.type === "text" ? item.text : String(item.number), item.type === "number");
+    const value = await promptValue(this.app, item.type === "number" ? String(item.number) : item.text, item.type === "number" ? "number" : item.type === "image" ? "title" : "text");
     this.prompting = false;
     if (this.closed || value === null) return;
     const before = clone(this.items);
-    if (item.type === "text") item.text = value;
-    else item.number = Number(value);
+    if (item.type === "number") item.number = Number(value);
+    else item.text = value;
     this.commit(before); this.refresh();
   }
 
   private removeSelected(): void {
     if (this.selected < 0 || this.busy || this.drag) return;
     const before = clone(this.items);
-    this.items.splice(this.selected, 1); this.selected = -1; this.commit(before); this.refresh();
+    this.items.splice(this.selected, 1); this.selected = -1; this.recent = -1; this.commit(before); this.refresh();
   }
   private commit(before: Item[]): void {
     if (JSON.stringify(before) === JSON.stringify(this.items)) return;
@@ -365,11 +587,11 @@ export class ImageAnnotatorModal extends Modal {
   }
   private undo(): void {
     if (!this.past.length || this.busy || this.drag) return;
-    this.future.push(clone(this.items)); this.items = this.past.pop()!; this.selected = -1; this.refresh();
+    this.future.push(clone(this.items)); this.items = this.past.pop()!; this.selected = -1; this.recent = -1; this.refresh();
   }
   private redo(): void {
     if (!this.future.length || this.busy || this.drag) return;
-    this.past.push(clone(this.items)); this.items = this.future.pop()!; this.selected = -1; this.refresh();
+    this.past.push(clone(this.items)); this.items = this.future.pop()!; this.selected = -1; this.recent = -1; this.refresh();
   }
   private dirty(): boolean { return JSON.stringify(this.items) !== this.savedState; }
   private setPan(value: boolean): void {
@@ -416,18 +638,24 @@ export class ImageAnnotatorModal extends Modal {
     this.colorInput.value = style.color; this.widthInput.value = String(style.width); this.sizeInput.value = String(Math.round(style.size));
     this.toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input").forEach(control => { control.disabled = !this.ready || this.busy; });
     this.undoButton.disabled ||= !this.past.length; this.redoButton.disabled ||= !this.future.length;
-    this.deleteButton.disabled ||= !item; this.editButton.disabled ||= !item || !["text", "number"].includes(item.type);
+    this.deleteButton.disabled ||= !item; this.editButton.disabled ||= !item || !EDITABLE.includes(item.type);
     this.copyButton.disabled ||= !navigator.clipboard?.write || typeof ClipboardItem === "undefined";
     this.canvas?.toggleClass("vf-ia-crosshair", this.tool !== "select");
+    if (this.recent < 0) this.setCursor(null);
     if (this.ready) this.status.setText(`${this.canvas.width} × ${this.canvas.height} · ${this.items.length} ${tr("个标注", "annotations")}${this.dirty() ? tr(" · 未保存", " · Unsaved") : ""}${this.busy ? tr(" · 正在处理…", " · Working…") : ""}`);
     this.draw();
   }
 
-  private png(): Promise<Blob> {
+  private flatten(): HTMLCanvasElement {
     const canvas = this.canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.width = this.canvas.width; canvas.height = this.canvas.height;
     const ctx = canvas.getContext("2d")!;
     ctx.drawImage(this.image, 0, 0); this.items.forEach(item => drawItem(ctx, item));
+    return canvas;
+  }
+
+  private png(): Promise<Blob> {
+    const canvas = this.flatten();
     return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG encoding failed")), "image/png"));
   }
 
@@ -445,7 +673,7 @@ export class ImageAnnotatorModal extends Modal {
 
   // Copies the image as a file. Unsaved annotations are flattened into a staged PNG so the pasted file matches the canvas.
   private async copyFile(): Promise<void> {
-    if (!this.ready || this.busy || this.drag || this.prompting) return;
+    if (this.nested || !this.ready || this.busy || this.drag || this.prompting) return;
     this.busy = true; this.refresh();
     try {
       const unsaved = this.dirty();
@@ -473,6 +701,18 @@ export class ImageAnnotatorModal extends Modal {
   private async save(): Promise<void> {
     if (!this.ready || this.busy || this.drag || this.prompting) return;
     this.busy = true; this.refresh();
+    if (this.nested) {
+      try {
+        const data = this.flatten().toDataURL("image/png");
+        await this.nested.save({ id: await hash(new TextEncoder().encode(data).buffer), data, baseImage: this.baseImage, items: clone(this.items) });
+        this.savedState = JSON.stringify(this.items);
+        this.closed = true; super.close();
+      } catch (error) {
+        console.error("Image Annotator: picture save failed", error);
+        new Notice(tr("保存失败。标注文件可能已变化，请重新打开后再试。", "Save failed. The annotation file may have changed; reopen it and retry."));
+      } finally { this.busy = false; if (!this.closed) this.refresh(); }
+      return;
+    }
     let lockedPath = "";
     try {
       if (this.file.path !== this.initialPath) throw new Error("Image moved while editing; reopen it before saving");
@@ -482,7 +722,10 @@ export class ImageAnnotatorModal extends Modal {
       const refs = targetPath !== this.file.path ? await chooseEmbeds(this.app, this.embedContext, this.file) : [];
       const bytes = await (await this.png()).arrayBuffer();
       const outputHash = await hash(bytes);
-      const target = await writeDocument(this.app, targetPath, bytes, { version: 1, baseImage: this.baseImage, sourcePath: this.sourcePath, outputHash, items: clone(this.items) }, targetPath === this.file.path ? this.originalHash : null);
+      // Only pictures still on the canvas are written; ones removed or undone stay in memory for redo.
+      const used = this.items.flatMap(item => item.type === "image" && item.image ? [[item.image, this.assetData.get(item.image)!] as const] : []);
+      const layers = used.flatMap(([id]) => this.layers.has(id) ? [[id, this.layers.get(id)!] as const] : []);
+      const target = await writeDocument(this.app, targetPath, bytes, { version: 1, baseImage: this.baseImage, sourcePath: this.sourcePath, outputHash, items: clone(this.items), ...(used.length ? { assets: Object.fromEntries(used) } : {}), ...(layers.length ? { layers: Object.fromEntries(layers) } : {}) }, targetPath === this.file.path ? this.originalHash : null);
       this.savedState = JSON.stringify(this.items);
       this.file = target; this.initialPath = target.path; this.originalHash = outputHash;
       if (refs.length && this.embedContext) {

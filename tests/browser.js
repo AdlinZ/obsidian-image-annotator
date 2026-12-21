@@ -4,6 +4,7 @@ import Plugin from "../src/main";
 import * as storage from "../src/storage";
 import * as model from "../src/model";
 import * as embeds from "../src/embeds";
+import * as obsidian from "./obsidian";
 
 installDom();
 window.notices = [];
@@ -13,7 +14,7 @@ window.require = id => ({
   child_process: { execFile(file, args, options, callback) { window.shellCalls.push({ file, args, path: options.env?.VF_IA_COPY_FILE }); callback(null); } },
   process: { env: { SystemRoot: "C:\\Windows" } }
 })[id];
-window.api = { storage, model, embeds };
+window.api = { storage, model, embeds, obsidian };
 window.initialize = async () => {
   window.app = createApp();
   window.plugin = new Plugin(window.app);

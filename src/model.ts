@@ -3,14 +3,20 @@ export type DrawTool = "rect" | "arrow" | "pen" | "line" | "text" | "number" | "
 export type Tool = "select" | DrawTool;
 export const DRAW_TOOLS: readonly DrawTool[] = ["rect", "arrow", "pen", "line", "text", "number", "redact", "highlight"];
 export const drawTool = (value: unknown): DrawTool => DRAW_TOOLS.find(tool => tool === value) ?? "rect";
+// A pasted picture is an object like the others, but it is not something to draw with. On the image it is only a
+// small badge with an optional title; the picture itself is opened from the badge at full size.
+export type ItemType = DrawTool | "image";
+export const ASSET_ID = /^[a-f0-9]{64}$/;
 export interface Item {
-  type: DrawTool;
+  type: ItemType;
   color: string;
   width: number;
   size: number;
   points: Point[];
   text?: string;
   number?: number;
+  // Key of the picture in the document's assets; the pixels stay out of the item so history and comparisons stay cheap.
+  image?: string;
 }
 export interface Preferences { color: string; width: number; size: number }
 export const defaults: Preferences = { color: "#e11d48", width: 4, size: 32 };
@@ -28,11 +34,13 @@ export function preferences(value: unknown): Preferences {
 
 export function validItems(value: unknown): value is Item[] {
   return Array.isArray(value) && value.length <= 10000 && value.every((item: Partial<Item> | null) => {
-    if (!item || !DRAW_TOOLS.some(tool => tool === item.type)) return false;
+    if (!item || !DRAW_TOOLS.some(tool => tool === item.type) && item.type !== "image") return false;
+    if (item.type === "image" && (typeof item.image !== "string" || !ASSET_ID.test(item.image))) return false;
     if (typeof item.color !== "string" || !/^#[\da-f]{6}$/i.test(item.color)) return false;
     if (!Number.isFinite(item.width) || item.width! < 1 || item.width! > 30 || !Number.isFinite(item.size) || item.size! < 10 || item.size! > 160) return false;
     if (!Array.isArray(item.points) || !item.points.length || item.points.length > 100000 || !item.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
     if (["rect", "arrow", "line", "redact", "highlight"].includes(item.type!) && item.points.length !== 2) return false;
+    if (item.type === "image" && item.text !== undefined && (typeof item.text !== "string" || item.text.length > 200)) return false;
     if (item.type === "text" && (typeof item.text !== "string" || item.text.length > 10000)) return false;
     return item.type !== "number" || (Number.isInteger(item.number) && item.number! > 0 && item.number! <= 9999);
   });
@@ -46,6 +54,11 @@ export function bounds(item: Item, ctx: CanvasRenderingContext2D): Bounds {
     const lines = (item.text ?? "").split("\n");
     return { x: p.x, y: p.y, w: Math.max(1, ...lines.map(line => ctx.measureText(line).width)), h: lines.length * item.size * 1.25 };
   }
+  if (item.type === "image") {
+    const h = item.size * 1.25;
+    ctx.font = `${item.size * 0.7}px sans-serif`;
+    return { x: p.x, y: p.y, w: h + (item.text ? ctx.measureText(item.text).width + h * 0.3 : 0), h };
+  }
   if (item.type === "number") {
     const r = numberRadius(item);
     return { x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 };
@@ -55,6 +68,10 @@ export function bounds(item: Item, ctx: CanvasRenderingContext2D): Bounds {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 
+function contrast(color: string): string {
+  const rgb = color.slice(1).match(/../g)!.map(v => parseInt(v, 16));
+  return rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 160 ? "#111111" : "#ffffff";
+}
 function numberRadius(item: Item): number { return item.size * Math.max(0.7, String(item.number ?? 1).length * 0.34 + 0.2); }
 function distance(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -87,7 +104,24 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
   ctx.lineWidth = item.width;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  if (["rect", "redact", "highlight"].includes(item.type)) {
+  if (item.type === "image") {
+    // A coloured badge: a note glyph, then the title.
+    const b = bounds(item, ctx), h = b.h;
+    ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, h, h * 0.2); ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle = contrast(item.color);
+    ctx.lineWidth = h * 0.07;
+    const x0 = b.x + h * 0.28, x1 = b.x + h * 0.72, y0 = b.y + h * 0.2, y1 = b.y + h * 0.8, fold = h * 0.16;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0); ctx.lineTo(x1 - fold, y0); ctx.lineTo(x1, y0 + fold); ctx.lineTo(x1, y1); ctx.lineTo(x0, y1); ctx.closePath();
+    ctx.moveTo(x1 - fold, y0); ctx.lineTo(x1 - fold, y0 + fold); ctx.lineTo(x1, y0 + fold);
+    for (const y of [0.52, 0.66]) { ctx.moveTo(x0 + h * 0.1, b.y + h * y); ctx.lineTo(x1 - h * 0.1, b.y + h * y); }
+    ctx.stroke();
+    if (item.text) {
+      ctx.font = `${item.size * 0.7}px sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.text, b.x + h, b.y + h / 2);
+    }
+  } else if (["rect", "redact", "highlight"].includes(item.type)) {
     const b = bounds(item, ctx);
     if (item.type === "rect") ctx.strokeRect(b.x, b.y, b.w, b.h);
     else {
@@ -102,8 +136,7 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
     ctx.beginPath();
     ctx.arc(p.x, p.y, numberRadius(item), 0, Math.PI * 2);
     ctx.fill();
-    const rgb = item.color.slice(1).match(/../g)!.map(v => parseInt(v, 16));
-    ctx.fillStyle = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 160 ? "#111111" : "#ffffff";
+    ctx.fillStyle = contrast(item.color);
     ctx.font = `bold ${item.size}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

@@ -1,6 +1,7 @@
 import { createElement, icons } from "lucide";
 
 export function installDom() {
+  window.createEl = tag => document.createElement(tag);
   HTMLElement.prototype.createEl = function(tag, options = {}) {
     const el = this.ownerDocument.createElement(tag);
     if (options.cls) el.className = options.cls;
@@ -73,8 +74,9 @@ export class Plugin extends Component {
   addCommand(command) { this.command = command; }
 }
 export class Menu {
-  addItem(callback) { const item = { setTitle() { return item; }, setIcon() { return item; }, onClick(fn) { item.action = fn; return item; } }; callback(item); return this; }
-  showAtPosition() {}
+  items = []; sections = ["open", "", "danger"]; shown = null;
+  addItem(callback) { const item = { section: "", setTitle(title) { item.title = title; return item; }, setIcon() { return item; }, onClick(fn) { item.action = fn; return item; } }; this.items.push(item); callback(item); return this; }
+  showAtPosition() { this.shown = this.items.map(item => item.title); }
 }
 
 export function createApp() {
@@ -106,7 +108,7 @@ export function createApp() {
     on
   };
   app.fileManager = { trashFile: file => app.vault.trash(file) };
-  app.workspace = { getActiveFile: () => app.activeFile ?? null, on, iterateAllLeaves() {} };
+  app.workspace = { getActiveFile: () => app.activeFile ?? null, on, trigger: emit, iterateAllLeaves() {} };
   app.metadataCache = {
     fileToLinktext: file => file.path,
     getFirstLinkpathDest(link) {
